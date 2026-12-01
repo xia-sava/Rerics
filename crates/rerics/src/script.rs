@@ -99,6 +99,15 @@ pub struct ScriptContext {
     pub base_dir: std::path::PathBuf,
 }
 
+/// 入力ダイアログ（`prompt`）の見た目のオプション。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptOptions {
+    /// 初期テキストを全選択して開く（すぐ上書き入力できる）。
+    pub select_all: bool,
+    /// 入力欄を伏字にする。
+    pub password: bool,
+}
+
 /// スクリプトからのホスト操作を受ける窓口。実 GUI 実装は UI スレッドへマーシャルし、
 /// テストはモックで記録する。`&self` で受けるのは V8 アイソレートと同一スレッドから
 /// 同期的に呼ばれるため。
@@ -135,9 +144,9 @@ pub trait HostApi {
     fn navigate(&self, is_left: bool, path: &str);
     /// 確認ダイアログ（Yes/No）を出し、Yes なら true。
     fn confirm(&self, message: &str) -> bool;
-    /// 入力ダイアログを出し、OK なら入力文字列・キャンセルなら None。`select_all` が真なら
-    /// 初期テキストを全選択して開く（すぐ上書き入力できる）。
-    fn prompt(&self, message: &str, default: &str, select_all: bool) -> Option<String>;
+    /// 入力ダイアログを出し、OK なら入力文字列・キャンセルなら None。`options` で初期テキストの
+    /// 全選択と伏字を切り替える（伏字でも戻り値は同じ）。
+    fn prompt(&self, message: &str, default: &str, options: PromptOptions) -> Option<String>;
     /// 一覧から 1 つ選ばせ、選んだ行の index・キャンセルなら None。
     fn select(&self, title: &str, items: &[String]) -> Option<usize>;
     /// ペイン（`opposite=false` で `is_left` 側・`true` でその反対側）の現在状態を一括取得する。
@@ -747,10 +756,11 @@ fn op_prompt(
     #[string] message: &str,
     #[string] default: &str,
     select_all: bool,
+    password: bool,
 ) -> Vec<String> {
     state
         .borrow::<Host>()
-        .prompt(message, default, select_all)
+        .prompt(message, default, PromptOptions { select_all, password })
         .into_iter()
         .collect()
 }
@@ -1685,7 +1695,8 @@ const BOOTSTRAP: &str = r#"
     prompt: (m, d, opts) => {
       // 候補値をすぐ上書きできるよう既定で全選択する。{ selectAll: false } で明示的にオプトアウト。
       const selectAll = !(opts && opts.selectAll === false);
-      const r = ops.op_prompt(String(m), d == null ? "" : String(d), selectAll);
+      const password = !!(opts && opts.password);
+      const r = ops.op_prompt(String(m), d == null ? "" : String(d), selectAll, password);
       return r.length ? r[0] : null;
     },
     select: (t, items) => {
@@ -2328,8 +2339,8 @@ mod tests {
         compressed: RefCell<Vec<(String, String, Vec<String>)>>,
         /// クリップボードのテキスト（set で更新・get で返す）。
         clipboard: RefCell<String>,
-        /// 直近の `prompt()` が受けた `select_all`（オプション伝播の検証用）。
-        prompt_select_all: std::cell::Cell<bool>,
+        /// 直近の `prompt()` が受けたオプション（伝播の検証用）。
+        prompt_options: std::cell::Cell<Option<PromptOptions>>,
         /// `log()` が次に払い出す行 id（呼ぶたびに増える）。
         log_id_seq: std::cell::Cell<u64>,
         /// `log_update()` が受けた `(id, text)` の記録（インプレース更新の検証用）。
@@ -2391,8 +2402,8 @@ mod tests {
         fn confirm(&self, _message: &str) -> bool {
             self.confirm_reply
         }
-        fn prompt(&self, _message: &str, _default: &str, select_all: bool) -> Option<String> {
-            self.prompt_select_all.set(select_all);
+        fn prompt(&self, _message: &str, _default: &str, options: PromptOptions) -> Option<String> {
+            self.prompt_options.set(Some(options));
             self.prompt_reply.clone()
         }
         fn select(&self, _title: &str, _items: &[String]) -> Option<usize> {
@@ -3174,16 +3185,45 @@ mod tests {
         let host = Rc::new(MockHost { prompt_reply: Some("x".into()), ..Default::default() });
         let mut eng = Engine::new(host.clone());
         // オプション無し＝既定で全選択する。
+        let select_all = || host.prompt_options.get().expect("prompt が呼ばれた").select_all;
         eng.run_to_completion("t1", r#"rerics.prompt("a");"#.to_string()).unwrap();
-        assert!(host.prompt_select_all.get(), "オプション無しは既定で全選択");
+        assert!(select_all(), "オプション無しは既定で全選択");
         // {selectAll:false} でオプトアウト。
         eng.run_to_completion("t2", r#"rerics.prompt("a", "d", { selectAll: false });"#.to_string())
             .unwrap();
-        assert!(!host.prompt_select_all.get(), "selectAll:false で全選択しない");
+        assert!(!select_all(), "selectAll:false で全選択しない");
         // {selectAll:true} でも全選択。
         eng.run_to_completion("t3", r#"rerics.prompt("a", "d", { selectAll: true });"#.to_string())
             .unwrap();
-        assert!(host.prompt_select_all.get(), "selectAll:true で全選択");
+        assert!(select_all(), "selectAll:true で全選択");
+    }
+
+    #[test]
+    fn prompt_forwards_password_option_independently_of_select_all() {
+        let host = Rc::new(MockHost { prompt_reply: Some("secret".into()), ..Default::default() });
+        let mut eng = Engine::new(host.clone());
+        let opts = || host.prompt_options.get().expect("prompt が呼ばれた");
+        // 既定は伏字にしない（全選択は既定どおり）。
+        eng.run_to_completion("t1", r#"rerics.prompt("a");"#.to_string()).unwrap();
+        assert_eq!(opts(), PromptOptions { select_all: true, password: false });
+        // password:true で伏字。selectAll の既定は変わらない。
+        eng.run_to_completion("t2", r#"rerics.prompt("a", "", { password: true });"#.to_string())
+            .unwrap();
+        assert_eq!(opts(), PromptOptions { select_all: true, password: true });
+        // 両方を同時に指定でき、互いに独立。
+        eng.run_to_completion(
+            "t3",
+            r#"rerics.prompt("a", "", { password: true, selectAll: false });"#.to_string(),
+        )
+        .unwrap();
+        assert_eq!(opts(), PromptOptions { select_all: false, password: true });
+        // 伏字でも戻り値は入力文字列。
+        eng.run_to_completion(
+            "t4",
+            r#"rerics.log("r=" + rerics.prompt("a", "", { password: true }));"#.to_string(),
+        )
+        .unwrap();
+        assert_eq!(*host.logs.borrow(), vec!["r=secret".to_string()]);
     }
 
     #[test]

@@ -28,7 +28,8 @@ use crate::task::{LogEvent, WorkerEvent};
 use rerics_core::{Call, Command, LogLevel};
 
 use crate::script::{
-    self, HostApi, MemberInfo, PaneItem, PaneSnapshot, RenameSummary, ScriptCommand, ScriptOp,
+    self, HostApi, MemberInfo, PaneItem, PaneSnapshot, PromptOptions, RenameSummary, ScriptCommand,
+    ScriptOp,
 };
 use crate::ui_marshal::{self, WakeQueue};
 use crate::winutil::msg::SCRIPT_WAKE;
@@ -45,7 +46,7 @@ pub enum HostCall {
     CurrentDir { is_left: bool },
     Navigate { is_left: bool, path: String },
     Confirm(String),
-    Prompt { message: String, default: String, select_all: bool },
+    Prompt { message: String, default: String, options: PromptOptions },
     Select { title: String, items: Vec<String> },
     PaneSnapshot { is_left: bool, opposite: bool },
     SetSelected { is_left: bool, index: usize, selected: bool },
@@ -337,7 +338,7 @@ impl HostApi for GuiHost {
         )
     }
 
-    fn prompt(&self, message: &str, default: &str, select_all: bool) -> Option<String> {
+    fn prompt(&self, message: &str, default: &str, options: PromptOptions) -> Option<String> {
         match ui_marshal::call(
             &self.queue,
             self.hwnd_ptr,
@@ -345,7 +346,7 @@ impl HostApi for GuiHost {
             HostCall::Prompt {
                 message: message.to_string(),
                 default: default.to_string(),
-                select_all,
+                options,
             },
         ) {
             Ok(HostResp::Text(text)) => text,
@@ -833,18 +834,12 @@ impl MainWindow {
                     let result = message_box(&self.wnd, "確認", &message, MessageStyle::YesNo);
                     let _ = tx.send(HostResp::Bool(result == MessageResult::Yes));
                 }
-                HostCall::Prompt { message, default, select_all } => {
-                    let text = if select_all {
-                        input_box_select(
-                            &self.wnd,
-                            "入力",
-                            &message,
-                            &default,
-                            InputMode::Plain,
-                            InputSelect::All,
-                        )
+                HostCall::Prompt { message, default, options } => {
+                    let mode = if options.password { InputMode::Password } else { InputMode::Plain };
+                    let text = if options.select_all {
+                        input_box_select(&self.wnd, "入力", &message, &default, mode, InputSelect::All)
                     } else {
-                        input_box(&self.wnd, "入力", &message, &default, InputMode::Plain)
+                        input_box(&self.wnd, "入力", &message, &default, mode)
                     };
                     let _ = tx.send(HostResp::Text(text));
                 }

@@ -465,12 +465,13 @@ interface RericsApi {
 
   /**
    * 入力ダイアログを出す。OK なら入力文字列、キャンセルなら null。
-   * `options.selectAll` が真なら初期テキストを全選択して開く（すぐ上書き入力できる）。
+   * 既定では初期テキストを全選択して開く（すぐ上書き入力できる）。`options.selectAll` を
+   * `false` にすると全選択しない。`options.password` が真なら入力を伏字にする（戻り値は同じ）。
    */
   prompt(
     message: string,
     defaultValue?: string,
-    options?: { selectAll?: boolean },
+    options?: { selectAll?: boolean; password?: boolean },
   ): string | null;
 
   /** 一覧から 1 つ選ばせる。選んだ行の index、キャンセルなら null。 */

@@ -454,6 +454,7 @@ mod tests {
         let ty = &host_sig("prompt").expect("prompt").params[2].ty;
         let keys = option_keys(ty);
         assert!(keys.iter().any(|(n, _)| n == "selectAll"), "selectAll キー: {keys:?}");
+        assert!(keys.iter().any(|(n, _)| n == "password"), "password キー: {keys:?}");
         // Object でない型は空。
         assert!(option_keys("string").is_empty());
     }

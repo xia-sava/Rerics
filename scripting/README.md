@@ -32,7 +32,7 @@ rerics.registerCommand("up", () => {
 | `rerics.currentDir()` | アクティブペインの現在ディレクトリ |
 | `rerics.navigate(path)` | アクティブペインを移動 |
 | `rerics.confirm(message)` | 確認ダイアログ（はい/いいえ）→ `boolean` |
-| `rerics.prompt(message, default?)` | 入力ダイアログ → `string \| null`（キャンセルで null） |
+| `rerics.prompt(message, default?, options?)` | 入力ダイアログ → `string \| null`（キャンセルで null）。`options.password` が真なら伏字、`options.selectAll: false` で初期テキストを全選択しない |
 | `rerics.select(title, items)` | 一覧から選択 → `number \| null`（選んだ index・キャンセルで null） |
 | `rerics.activePane()` | アクティブペインの状態スナップショット → `RericsPane` |
 | `rerics.oppositePane()` | 反対側ペインの状態スナップショット → `RericsPane` |
