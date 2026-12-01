@@ -131,6 +131,12 @@ interface RericsOpOptions {
   onProgress?: (progress: RericsProgress) => void;
 }
 
+/** `rerics.unpack` のオプション。 */
+interface RericsUnpackOptions extends RericsOpOptions {
+  /** 暗号化エントリの復号に使うパスワード。zip のみ対応。 */
+  password?: string;
+}
+
 /**
  * 非同期ファイル操作のハンドル。`await` で完了を待て、`cancel()` で中止できる。
  * 失敗・中止すると `await` は例外になる。
@@ -615,6 +621,13 @@ interface RericsApi {
    * 進捗（`text`＝書庫内のエントリ名・`done`/`total`＝件数）が来るので、出したいログは自分で出せる
    * （copy/move と同じ形）。1 行を `update` で書き換えつつ `startProgress` で待ちを見せるのが定石。
    *
+   * 暗号化された zip は `options.password` で復号する。パスワードの検証は最初の暗号化エントリで
+   * 行い、暗号化エントリがあるのに `password` が無ければ「パスワードが必要です」、最初の暗号化
+   * エントリが復号できなければ「パスワードが一致しません」で reject する。この 2 つは 1 件も
+   * 書き出さず、`dst` も作らない。エントリごとにパスワードが違う書庫で以降のエントリを復号
+   * できなければ、そこまで書き出した状態で「パスワードが一致しません」で reject する。
+   * パスワードに対応するのは zip のみ。
+   *
    * 選択した項目を画面付きで取り出したいときは内蔵コマンド `extract` を使う。
    *
    * ```ts
@@ -631,7 +644,7 @@ interface RericsApi {
    * rerics.navigate(rerics.activePane().dir); // 表示を更新したいなら明示的に
    * ```
    */
-  unpack(src: string, dst: string, options?: RericsOpOptions): Promise<number>;
+  unpack(src: string, dst: string, options?: RericsUnpackOptions): Promise<number>;
 
   /**
    * 関数 `fn` を別スレッド＋別 V8 アイソレートで本当に並列に実行し、戻り値を `await` で受け取る。

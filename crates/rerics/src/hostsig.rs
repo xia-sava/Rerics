@@ -128,18 +128,49 @@ fn parse_dts(src: &str) -> Tables {
             }
         }
     }
+    let own_props = |name: &str| -> Vec<(String, String)> {
+        ifaces
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|m| matches!(m.kind, MemberKind::Prop(_)))
+            .map(|m| (m.name.clone(), m.summary.clone()))
+            .collect()
+    };
+    let bases = parse_extends(src);
     let iface_props = ifaces
-        .iter()
-        .map(|(name, members)| {
-            let props: Vec<(String, String)> = members
-                .iter()
-                .filter(|m| matches!(m.kind, MemberKind::Prop(_)))
-                .map(|m| (m.name.clone(), m.summary.clone()))
-                .collect();
+        .keys()
+        .map(|name| {
+            let mut props = own_props(name);
+            // `extends` した interface のプロパティも継ぐ（直接の基底のみ・同名は自身が優先）。
+            for base in bases.get(name).into_iter().flatten() {
+                for (n, doc) in own_props(base) {
+                    if !props.iter().any(|(k, _)| *k == n) {
+                        props.push((n, doc));
+                    }
+                }
+            }
             (name.clone(), props)
         })
         .collect();
     Tables { sigs, iface_props }
+}
+
+/// `interface X extends A, B {` の行から、interface 名→基底名の表を組む。
+fn parse_extends(src: &str) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for line in src.lines() {
+        let Some(rest) = line.trim().strip_prefix("interface ") else {
+            continue;
+        };
+        let Some((name, bases)) = rest.split_once(" extends ") else {
+            continue;
+        };
+        let bases = bases.trim_end_matches('{').trim();
+        let bases: Vec<String> = bases.split(',').map(|b| b.trim().to_string()).collect();
+        out.insert(name.trim().to_string(), bases);
+    }
+    out
 }
 
 /// 同名メソッド（オーバーロード）はパラメータの多い宣言を採る（`copy()` と
@@ -414,6 +445,11 @@ mod tests {
         let ty = &host_sig("copy").expect("copy").params[2].ty;
         let keys = option_keys(ty);
         assert!(keys.iter().any(|(n, _)| n == "onProgress"), "onProgress キー: {keys:?}");
+        // extends した interface は基底のプロパティも持つ（unpack の password ＋ onProgress）。
+        let ty = &host_sig("unpack").expect("unpack").params[2].ty;
+        let keys = option_keys(ty);
+        assert!(keys.iter().any(|(n, _)| n == "password"), "password キー: {keys:?}");
+        assert!(keys.iter().any(|(n, _)| n == "onProgress"), "継いだ onProgress キー: {keys:?}");
         // インライン Object 型（prompt の options）。
         let ty = &host_sig("prompt").expect("prompt").params[2].ty;
         let keys = option_keys(ty);

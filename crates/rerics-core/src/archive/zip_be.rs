@@ -204,21 +204,44 @@ impl ArchiveBackend for ZipBackend {
         self.read_entry(inner, Some(cap), password)
     }
 
-    /// 各エントリを丸ごとメモリへ取らず、復号ストリームから直接ファイルへ流す。zip は
-    /// ランダムアクセスなので既定実装でも O(n) だが、巨大エントリでメモリを食わないよう
-    /// override する。
     fn extract_all(
         &self,
         dest: &Path,
         each: &mut dyn FnMut(&str, u64, u64) -> bool,
     ) -> io::Result<()> {
+        self.extract_all_with_password(dest, None, each)
+    }
+
+    fn check_password(&self, password: Option<&[u8]>) -> io::Result<()> {
+        check_zip_password(&mut self.archive()?, password)
+    }
+
+    /// 各エントリを丸ごとメモリへ取らず、復号ストリームから直接ファイルへ流す。zip は
+    /// ランダムアクセスなので既定実装でも O(n) だが、巨大エントリでメモリを食わないよう
+    /// override する。パスワードの検証は最初の暗号化エントリで行う（[`check_password`]
+    /// (Self::check_password)）ので、暗号化エントリがあるのに `password` が無い、または最初の
+    /// 暗号化エントリが復号できないときは、1ファイルも書き出す前に `PermissionDenied` で返す。
+    /// エントリごとにパスワードが違う書庫で以降のエントリが復号できなければ、そこまで書き出した
+    /// 状態で「パスワードが一致しません」の `PermissionDenied` で失敗する。
+    fn extract_all_with_password(
+        &self,
+        dest: &Path,
+        password: Option<&[u8]>,
+        each: &mut dyn FnMut(&str, u64, u64) -> bool,
+    ) -> io::Result<()> {
         let total = self.list()?.iter().filter(|e| !e.is_dir).count() as u64;
         let mut zip = self.archive()?;
+        check_zip_password(&mut zip, password)?;
         let mut done = 0u64;
         for i in 0..zip.len() {
-            let mut f = zip.by_index(i).map_err(zip_err)?;
-            let is_dir = f.is_dir() || f.name_raw().last() == Some(&b'/');
-            let path = normalize_inner(&decode_name(f.name_raw()));
+            let (path, is_dir, encrypted) = {
+                let f = zip.by_index_raw(i).map_err(zip_err)?;
+                (
+                    normalize_inner(&decode_name(f.name_raw())),
+                    f.is_dir() || f.name_raw().last() == Some(&b'/'),
+                    f.encrypted(),
+                )
+            };
             if path.is_empty() {
                 continue;
             }
@@ -232,6 +255,10 @@ impl ArchiveBackend for ZipBackend {
             if !each(&path, done, total) {
                 return Ok(());
             }
+            let mut f = match (encrypted, password) {
+                (true, Some(pw)) => zip.by_index_decrypt(i, pw).map_err(zip_err)?,
+                _ => zip.by_index(i).map_err(zip_err)?,
+            };
             if let Some(parent) = p.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -241,6 +268,32 @@ impl ArchiveBackend for ZipBackend {
         }
         Ok(())
     }
+}
+
+/// 一括展開の前に行うパスワードの検査。最初の暗号化された非ディレクトリのエントリを開いてみて、`password` が
+/// 無ければ「パスワードが必要です」、復号できなければ「パスワードが一致しません」を
+/// `PermissionDenied` で返す（[`zip_err`] の写し）。暗号化エントリが無ければ何もしない。
+fn check_zip_password(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    password: Option<&[u8]>,
+) -> io::Result<()> {
+    let mut first_encrypted = None;
+    for i in 0..zip.len() {
+        let f = zip.by_index_raw(i).map_err(zip_err)?;
+        let is_dir = f.is_dir() || f.name_raw().last() == Some(&b'/');
+        if f.encrypted() && !is_dir {
+            first_encrypted = Some(i);
+            break;
+        }
+    }
+    let Some(i) = first_encrypted else {
+        return Ok(());
+    };
+    match password {
+        Some(pw) => zip.by_index_decrypt(i, pw).map(|_| ()),
+        None => zip.by_index(i).map(|_| ()),
+    }
+    .map_err(zip_err)
 }
 
 /// zip のエラーを `io::Error` へ。パスワードの不足・不一致は文言を揃えた `PermissionDenied`。

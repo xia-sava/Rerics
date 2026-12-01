@@ -1112,8 +1112,14 @@ async fn op_run(
 /// （`op_op_next` で 1 件ずつ取り出す＝copy/move/delete と同じストリーム）。返すトークンは
 /// ホストのタスク id と衝突しないよう高位側（最上位ビット）から採番する。UI も確認も伴わず、`dst`
 /// は無ければ作る（zip-slip 防御は extract_all 側）。GUI に触れないのでホストを介さない。
-#[op2(fast)]
-fn op_unpack_start(state: &mut OpState, #[string] src: String, #[string] dst: String) -> u32 {
+/// `password` は暗号化エントリの復号に使う（`None` なら暗号化エントリがあると失敗で完了する）。
+#[op2]
+fn op_unpack_start(
+    state: &mut OpState,
+    #[string] src: String,
+    #[string] dst: String,
+    #[string] password: Option<String>,
+) -> u32 {
     let token = NEXT_UNPACK_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<JobEvent>();
     state.borrow::<JobReceivers>().borrow_mut().insert(token as u64, rx);
@@ -1124,6 +1130,7 @@ fn op_unpack_start(state: &mut OpState, #[string] src: String, #[string] dst: St
             rerics_core::extract_all_to_progress(
                 &*backend,
                 std::path::Path::new(&dst),
+                password.as_deref().map(str::as_bytes),
                 &mut |name, done, total| {
                     let _ = tx.send(JobEvent::progress_counted(name.to_string(), done, total));
                 },
@@ -1725,7 +1732,8 @@ const BOOTSTRAP: &str = r#"
       ops.op_execute(String(path), params == null ? "" : String(params), ops.op_current_dir()),
     unpack: (src, dst, opts) => {
       const onProgress = opts && typeof opts.onProgress === "function" ? opts.onProgress : null;
-      const token = ops.op_unpack_start(abs(src), abs(dst));
+      const password = opts && opts.password != null ? String(opts.password) : null;
+      const token = ops.op_unpack_start(abs(src), abs(dst), password);
       return drainJob(token, onProgress);
     },
     // 関数を別スレッド＋別アイソレートで本当に並列に実行する。fn は関数か関数ソース文字列で、
@@ -3975,6 +3983,73 @@ mod tests {
             *host.logs.borrow(),
             vec!["n=2".to_string(), "progress=2".to_string(), "counts=0/2,1/2".to_string()]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AES 暗号化エントリ `secret.txt`（パスワード `pw`）だけを持つ zip を書き出す。
+    fn write_encrypted_zip(path: &std::path::Path) {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .with_aes_encryption(zip::AesMode::Aes256, "pw");
+        zw.start_file("secret.txt", opts).unwrap();
+        zw.write_all(b"classified").unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn unpack_decrypts_with_password_option() {
+        let dir = std::env::temp_dir().join(format!("rerics-unpack-pw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("arc.zip");
+        write_encrypted_zip(&zip);
+        let zip_p = zip.display().to_string().replace('\\', "/");
+        let dst_p = dir.join("out").display().to_string().replace('\\', "/");
+
+        let host = Rc::new(MockHost::default());
+        let mut eng = Engine::new(host.clone());
+        let code = format!(
+            r#"(async () => {{
+                 const n = await rerics.unpack("{zip_p}", "{dst_p}", {{ password: "pw" }});
+                 rerics.log("n=" + n);
+                 rerics.log("s=" + rerics.fs.readText("{dst_p}/secret.txt"));
+               }})();"#
+        );
+        eng.run_to_completion("test:unpack-password", code).unwrap();
+        assert_eq!(*host.logs.borrow(), vec!["n=1".to_string(), "s=classified".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unpack_rejects_missing_or_wrong_password_without_writing() {
+        let dir = std::env::temp_dir().join(format!("rerics-unpack-nopw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("arc.zip");
+        write_encrypted_zip(&zip);
+        let zip_p = zip.display().to_string().replace('\\', "/");
+        let dst_p = dir.join("out").display().to_string().replace('\\', "/");
+
+        let host = Rc::new(MockHost::default());
+        let mut eng = Engine::new(host.clone());
+        let code = format!(
+            r#"(async () => {{
+                 try {{ await rerics.unpack("{zip_p}", "{dst_p}"); rerics.log("no-throw"); }}
+                 catch (e) {{ rerics.log("none=" + String(e).includes("パスワードが必要です")); }}
+                 try {{ await rerics.unpack("{zip_p}", "{dst_p}", {{ password: "bad" }}); rerics.log("no-throw"); }}
+                 catch (e) {{ rerics.log("wrong=" + String(e).includes("パスワードが一致しません")); }}
+                 rerics.log("exists=" + rerics.fs.exists("{dst_p}/secret.txt"));
+               }})();"#
+        );
+        eng.run_to_completion("test:unpack-no-password", code).unwrap();
+        assert_eq!(
+            *host.logs.borrow(),
+            vec!["none=true".to_string(), "wrong=true".to_string(), "exists=false".to_string()]
+        );
+        // 検査に落ちたときは展開先のディレクトリ自体も作らない。
+        assert!(!dir.join("out").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

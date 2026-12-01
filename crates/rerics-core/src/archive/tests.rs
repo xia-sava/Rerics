@@ -162,6 +162,103 @@
         let _ = std::fs::remove_file(&path);
     }
 
+    /// 平文 `plain.txt` に続けて AES 暗号化 `sub/secret.txt` を持つ zip を作る。
+    fn build_mixed_encrypted_zip(path: &Path) {
+        use std::io::Write;
+        let f = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let plain = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("plain.txt", plain).unwrap();
+        zw.write_all(b"open").unwrap();
+        let enc = plain.with_aes_encryption(zip::AesMode::Aes256, "secret");
+        zw.start_file("sub/secret.txt", enc).unwrap();
+        zw.write_all(b"classified").unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_extract_all_with_password_decrypts_everything() {
+        let path = temp_path("extract_pw_ok");
+        build_mixed_encrypted_zip(&path);
+        let dest = temp_path("extract_pw_ok_dest");
+        let _ = std::fs::remove_dir_all(&dest);
+        let be = ZipBackend::open(&path).unwrap();
+        let mut seen = Vec::new();
+        be.extract_all_with_password(&dest, Some(b"secret"), &mut |name, _, _| {
+            seen.push(name.to_owned());
+            true
+        })
+        .unwrap();
+        assert_eq!(seen, ["plain.txt", "sub/secret.txt"]);
+        assert_eq!(std::fs::read(dest.join("plain.txt")).unwrap(), b"open");
+        assert_eq!(std::fs::read(dest.join("sub").join("secret.txt")).unwrap(), b"classified");
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn zip_extract_all_without_or_wrong_password_writes_nothing() {
+        let path = temp_path("extract_pw_ng");
+        build_mixed_encrypted_zip(&path);
+        let dest = temp_path("extract_pw_ng_dest");
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+        let be = ZipBackend::open(&path).unwrap();
+
+        let err = be.extract_all_with_password(&dest, None, &mut |_, _, _| true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("パスワードが必要です"));
+        // 引数なしの extract_all も同じ（パスワード無し扱い）。
+        let err = be.extract_all(&dest, &mut |_, _, _| true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let err = be
+            .extract_all_with_password(&dest, Some(b"wrong"), &mut |_, _, _| true)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("パスワードが一致しません"));
+
+        // 平文エントリが先頭にあっても、1 件も書き出されない。
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// パスワードの検証は最初の暗号化エントリで行う。エントリごとにパスワードが違う書庫で
+    /// 以降が復号できなければ、そこまで書き出した状態で「パスワードが一致しません」になる。
+    #[test]
+    fn zip_extract_all_fails_midway_when_entry_passwords_differ() {
+        use std::io::Write;
+        let path = temp_path("extract_pw_mixed");
+        {
+            let f = std::fs::File::create(&path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let base = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("a.txt", base.with_aes_encryption(zip::AesMode::Aes256, "p1")).unwrap();
+            zw.write_all(b"first").unwrap();
+            zw.start_file("b.txt", base.with_aes_encryption(zip::AesMode::Aes256, "p2")).unwrap();
+            zw.write_all(b"second").unwrap();
+            zw.finish().unwrap();
+        }
+        let dest = temp_path("extract_pw_mixed_dest");
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+        let be = ZipBackend::open(&path).unwrap();
+        assert!(be.caps().can_decrypt);
+        // 展開前のパスワード検査（最初の暗号化エントリ a.txt で行う）は通る。
+        be.check_password(Some(b"p1")).unwrap();
+        let err = be
+            .extract_all_with_password(&dest, Some(b"p1"), &mut |_, _, _| true)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("パスワードが一致しません"), "{err}");
+        assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"first");
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn read_capped_truncates_and_passes_through() {
         let path = temp_path("capped");

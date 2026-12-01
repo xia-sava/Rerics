@@ -136,6 +136,27 @@ pub trait ArchiveBackend {
         }
         Ok(())
     }
+    /// 一括展開の前にパスワードを検査する。暗号化エントリがあるのに `password` が無ければ
+    /// 「パスワードが必要です」、最初の暗号化エントリが復号できなければ「パスワードが一致
+    /// しません」を `PermissionDenied` で返し、暗号化エントリが無ければ何もしない。暗号化に
+    /// 対応しない backend は常に `Ok`（既定実装）。
+    fn check_password(&self, password: Option<&[u8]>) -> io::Result<()> {
+        let _ = password;
+        Ok(())
+    }
+    /// パスワード付きの一括展開（[`extract_all`](Self::extract_all) のパスワード版）。
+    /// `password=None` は `extract_all` と同じ。暗号化に対応しない backend は password を
+    /// 無視する（既定実装）。対応する backend は書き出す前に
+    /// [`check_password`](Self::check_password) 相当の検査を行う。
+    fn extract_all_with_password(
+        &self,
+        dest: &Path,
+        password: Option<&[u8]>,
+        each: &mut dyn FnMut(&str, u64, u64) -> bool,
+    ) -> io::Result<()> {
+        let _ = password;
+        self.extract_all(dest, each)
+    }
 }
 
 /// 書込みバックエンド。`caps()` の対応フラグが立つ backend だけが意味のある実装を持つ。
@@ -247,21 +268,25 @@ pub fn open_archive(path: &Path) -> io::Result<Box<dyn ArchiveBackend>> {
 /// 無ければ作る。エントリ名は [`ArchiveBackend::extract_all`] の `safe_join` で zip-slip を
 /// 弾く。UI も確認も伴わない programmatic な一括展開（スクリプトの `unpack` の実体）。
 pub fn extract_all_to(backend: &dyn ArchiveBackend, dest: &Path) -> io::Result<u64> {
-    extract_all_to_progress(backend, dest, &mut |_, _, _| {})
+    extract_all_to_progress(backend, dest, None, &mut |_, _, _| {})
 }
 
 /// 書庫の全エントリを `dest` 配下へ展開し、展開した件数を返す。各エントリの取り出しごとに
 /// `on_entry(name, done, total)` を呼ぶ（`name`＝書庫内パス・`done`/`total`＝backend が数えられた
 /// 場合の進捗で、順次 tar 等の事前に総数を数えられない backend では `total` は 0）。進捗が要らない
-/// なら [`extract_all_to`]。
+/// なら [`extract_all_to`]。`password` は暗号化エントリの復号に使う
+/// （[`ArchiveBackend::extract_all_with_password`]）。パスワードの検査に落ちたときは `dest` も
+/// 作らない。
 pub fn extract_all_to_progress(
     backend: &dyn ArchiveBackend,
     dest: &Path,
+    password: Option<&[u8]>,
     on_entry: &mut dyn FnMut(&str, u64, u64),
 ) -> io::Result<u64> {
+    backend.check_password(password)?;
     std::fs::create_dir_all(dest)?;
     let mut count = 0u64;
-    backend.extract_all(dest, &mut |inner, done, total| {
+    backend.extract_all_with_password(dest, password, &mut |inner, done, total| {
         count += 1;
         on_entry(inner, done, total);
         true
