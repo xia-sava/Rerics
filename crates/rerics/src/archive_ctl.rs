@@ -96,7 +96,7 @@ impl MainWindow {
             let Some(pw) = self.prompt_password(archive) else {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
-                    "パスワードが必要です",
+                    messages::password_required(),
                 ));
             };
             let pw = pw.into_bytes();
@@ -108,7 +108,7 @@ impl MainWindow {
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "パスワードが一致しません",
+            messages::password_mismatch(),
         ))
     }
 
@@ -589,6 +589,15 @@ impl MainWindow {
                 return Ok(());
             }
         };
+        // 暗号化エントリを取り出すならパスワードを先に確保する（書庫名ディレクトリの作成や
+        // 取り出しの前に済ませ、キャンセル・不一致なら何も作らない）。
+        let password = match self.ensure_extract_password(&archive, &inner, &names) {
+            Ok(pw) => pw,
+            Err(e) => {
+                self.log.error(&e.to_string());
+                return Ok(());
+            }
+        };
         // 設定が有効なら、書庫名のディレクトリを作ってその中へ取り出す。再読込は表示中の
         // ペイン（reload_dir）に対して行う。
         let mut dst_dir = reload_dir.clone();
@@ -604,7 +613,40 @@ impl MainWindow {
             }
             dst_dir = sub;
         }
-        self.start_extract(archive, inner, names, dst_dir, reload_dir)
+        self.start_extract(archive, inner, names, dst_dir, reload_dir, password)
+    }
+
+    /// 取り出し対象（`inner` 直下の `names`、ディレクトリは配下も含む）に暗号化ファイルが
+    /// あれば、そのパスワードを確保する。検証は最初の暗号化ファイルの試し読みで、
+    /// `PermissionDenied`（パスワードの不足・不一致）だけを誤りとみなす。暗号化ファイルが
+    /// 無ければ `None`（パスワードは聞かない）。復号に対応しない形式（一覧に書庫全体の解凍が
+    /// 要る tar 系を含む）、書庫を開けない・一覧できないときも `None` で、取り出し側が
+    /// そのエラーを報せる。
+    fn ensure_extract_password(
+        &self,
+        archive: &Path,
+        inner: &str,
+        names: &[String],
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        let Ok(backend) = open_archive(archive) else {
+            return Ok(None);
+        };
+        if !backend.caps().can_decrypt {
+            return Ok(None);
+        }
+        let Ok(entries) = backend.list() else {
+            return Ok(None);
+        };
+        let Some(target) = rerics_core::first_encrypted_target(&entries, inner, names) else {
+            return Ok(None);
+        };
+        self.ensure_archive_password(archive, |pw| {
+            !matches!(
+                backend.read_capped_with_password(&target, 1, Some(pw)),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+            )
+        })
+        .map(Some)
     }
 
     /// 実FS の選択項目を反対側ペイン（書庫）へ追加する。move なら追加成功後に実FS の元を消す。

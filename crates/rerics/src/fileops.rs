@@ -558,7 +558,8 @@ impl MainWindow {
     }
 
     /// 書庫からの取り出しをワーカースレッドで起動する。ワーカ内で書庫を開いて
-    /// `run_extract` を回し、完了で dst ペインを再読込させる。
+    /// `run_extract` を回し、完了で dst ペインを再読込させる。`password` は暗号化エントリの
+    /// 復号に使う（確保は呼び側）。
     pub(crate) fn start_extract(
         &self,
         archive: PathBuf,
@@ -566,6 +567,7 @@ impl MainWindow {
         names: Vec<String>,
         dst_dir: PathBuf,
         reload_dir: PathBuf,
+        password: Option<Vec<u8>>,
     ) -> w::AnyResult<()> {
         let control = Arc::new(TaskControl::new());
         let host = ChannelHost::new(
@@ -592,6 +594,7 @@ impl MainWindow {
                             &inner,
                             &names,
                             &dst_dir,
+                            password.as_deref(),
                         );
                         (sum.cancelled, sum.err > 0)
                     }

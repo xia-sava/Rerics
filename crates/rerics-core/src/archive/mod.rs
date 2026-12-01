@@ -40,6 +40,8 @@ pub struct Caps {
     pub can_remove: bool,
     /// 既存エントリをリネームできる（要リビルド）。
     pub can_rename: bool,
+    /// 暗号化エントリをパスワードで復号できる。
+    pub can_decrypt: bool,
 }
 
 /// 書庫内の1エントリ（フラットなパスと最小メタデータ）。

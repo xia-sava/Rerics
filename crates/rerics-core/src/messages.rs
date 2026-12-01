@@ -138,6 +138,16 @@ pub fn archive_update_failure(name: &str, reason: &str) -> String {
     format!("書庫の更新に失敗しました。- {name} ({reason})")
 }
 
+/// 暗号化書庫のパスワードが無い（入力のキャンセルを含む）。
+pub fn password_required() -> String {
+    "パスワードが必要です".to_string()
+}
+
+/// 暗号化書庫のパスワードが誤っている（入力の試行回数切れを含む）。
+pub fn password_mismatch() -> String {
+    "パスワードが一致しません".to_string()
+}
+
 /// `Rebuild`（書庫を再構築して書き戻す処理の開始行）。
 pub fn archive_rebuild() -> String {
     "Rebuild".to_string()

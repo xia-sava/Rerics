@@ -740,7 +740,7 @@
         let entries = arc.entries.clone();
         let host = FakeHost::new();
         let names = vec!["a.txt".to_owned(), "sub".to_owned()];
-        let sum = run_extract(&host, &arc, &entries, "", &names, &dst.path);
+        let sum = run_extract(&host, &arc, &entries, "", &names, &dst.path, None);
         // a.txt（ファイル）＋ sub（dir）＋ sub 配下2ファイル＝ ok 4。
         assert_eq!(sum.err, 0);
         assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "AAA");
@@ -755,7 +755,7 @@
         let entries = arc.entries.clone();
         let host = FakeHost::new();
         // docs 直下から readme.txt だけを取り出す（src_inner="docs"）。
-        let sum = run_extract(&host, &arc, &entries, "docs", &["readme.txt".to_owned()], &dst.path);
+        let sum = run_extract(&host, &arc, &entries, "docs", &["readme.txt".to_owned()], &dst.path, None);
         assert_eq!(sum.ok, 1);
         assert_eq!(std::fs::read_to_string(dst.join("readme.txt")).unwrap(), "R");
     }
@@ -767,7 +767,7 @@
         let entries = arc.entries.clone();
         let host = FakeHost::new();
         // ".." を含む名前は弾く（dst 外への書き出し防止）。
-        let sum = run_extract(&host, &arc, &entries, "", &["..".to_owned()], &dst.path);
+        let sum = run_extract(&host, &arc, &entries, "", &["..".to_owned()], &dst.path, None);
         assert_eq!(sum.err, 1);
         assert_eq!(sum.ok, 0);
         // dst の親に何も書かれていない。
@@ -794,7 +794,7 @@
         let arc = MockArchive::new(&[("a.txt", b"new")]);
         let entries = arc.entries.clone();
         let host = FakeHost::with_conflict(ConflictResolution::Skip);
-        let sum = run_extract(&host, &arc, &entries, "", &["a.txt".to_owned()], &dst.path);
+        let sum = run_extract(&host, &arc, &entries, "", &["a.txt".to_owned()], &dst.path, None);
         assert_eq!(sum.skip, 1);
         assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
     }
@@ -806,9 +806,94 @@
         let arc = MockArchive::new(&[("a.txt", b"new")]);
         let entries = arc.entries.clone();
         let host = FakeHost::with_conflict(ConflictResolution::Overwrite);
-        let sum = run_extract(&host, &arc, &entries, "", &["a.txt".to_owned()], &dst.path);
+        let sum = run_extract(&host, &arc, &entries, "", &["a.txt".to_owned()], &dst.path, None);
         assert_eq!(sum.ok, 1);
         assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
+    }
+
+    /// AES 暗号化エントリ（`secret.txt`）と平文エントリ（`plain.txt`）を持つ zip を作る。
+    fn build_encrypted_zip(path: &std::path::Path, password: &str) {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let plain = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("plain.txt", plain).unwrap();
+        zw.write_all(b"open").unwrap();
+        let enc = plain.with_aes_encryption(zip::AesMode::Aes256, password);
+        zw.start_file("secret.txt", enc).unwrap();
+        zw.write_all(b"classified").unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn first_encrypted_target_finds_file_and_dir_members_only() {
+        fn entry(path: &str, is_dir: bool, is_encrypted: bool) -> ArchiveEntry {
+            ArchiveEntry {
+                path: path.to_owned(),
+                is_dir,
+                size: None,
+                packed_size: None,
+                mtime: None,
+                is_encrypted,
+            }
+        }
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let entries = vec![
+            entry("plain.txt", false, false),
+            entry("sec", true, true),
+            entry("sec/a.txt", false, true),
+            entry("other/b.txt", false, true),
+        ];
+        // 平文だけを選んだなら対象なし。
+        assert_eq!(first_encrypted_target(&entries, "", &names(&["plain.txt"])), None);
+        // ディレクトリ名の選択は配下の暗号化ファイルに当たる（ディレクトリ自身は対象外）。
+        assert_eq!(
+            first_encrypted_target(&entries, "", &names(&["sec"])).as_deref(),
+            Some("sec/a.txt")
+        );
+        // 接頭辞が同じだけの別名（"sec" と "secret"）には当たらない。
+        let entries = vec![entry("secret/x.txt", false, true)];
+        assert_eq!(first_encrypted_target(&entries, "", &names(&["sec"])), None);
+        // src_inner 直下の相対名で選ぶ。
+        assert_eq!(
+            first_encrypted_target(&[entry("d/f.txt", false, true)], "d", &names(&["f.txt"]))
+                .as_deref(),
+            Some("d/f.txt")
+        );
+    }
+
+    #[test]
+    fn extract_decrypts_with_password() {
+        let src = TempDir::new();
+        let dst = TempDir::new();
+        let zip_path = src.join("enc.zip");
+        build_encrypted_zip(&zip_path, "pw");
+        let arc = crate::open_archive(&zip_path).unwrap();
+        let entries = arc.list().unwrap();
+        let host = FakeHost::new();
+        let names = vec!["plain.txt".to_owned(), "secret.txt".to_owned()];
+        let sum = run_extract(&host, arc.as_ref(), &entries, "", &names, &dst.path, Some(b"pw"));
+        assert_eq!(sum.err, 0);
+        assert_eq!(sum.ok, 2);
+        assert_eq!(std::fs::read_to_string(dst.join("secret.txt")).unwrap(), "classified");
+        assert_eq!(std::fs::read_to_string(dst.join("plain.txt")).unwrap(), "open");
+    }
+
+    #[test]
+    fn extract_without_password_counts_error_for_encrypted_entry() {
+        let src = TempDir::new();
+        let dst = TempDir::new();
+        let zip_path = src.join("enc.zip");
+        build_encrypted_zip(&zip_path, "pw");
+        let arc = crate::open_archive(&zip_path).unwrap();
+        let entries = arc.list().unwrap();
+        let host = FakeHost::new();
+        let names = vec!["plain.txt".to_owned(), "secret.txt".to_owned()];
+        let sum = run_extract(&host, arc.as_ref(), &entries, "", &names, &dst.path, None);
+        assert_eq!(sum.err, 1);
+        assert_eq!(sum.ok, 1);
+        assert!(!dst.join("secret.txt").exists());
+        assert_eq!(std::fs::read_to_string(dst.join("plain.txt")).unwrap(), "open");
     }
 
     #[test]
@@ -1211,7 +1296,7 @@
         let arc = MockArchive::new(&[("ok.txt", b"X")]);
         let entries = arc.entries.clone();
         let host = FakeHost::new();
-        let sum = run_extract(&host, &arc, &entries, "", &["C:evil.txt".to_owned()], &dst.path);
+        let sum = run_extract(&host, &arc, &entries, "", &["C:evil.txt".to_owned()], &dst.path, None);
         assert_eq!(sum.err, 1);
         assert_eq!(sum.ok, 0);
     }

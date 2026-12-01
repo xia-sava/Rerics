@@ -10,6 +10,7 @@ use super::*;
 /// サマリは [`run_copy`] と同じ host 経由で、ログ文面もコピーと共通にする（書込み先は
 /// 実FS なので「書庫を書き換えない」方針と矛盾しない）。dst 側のパスは検証済みコンポーネント
 /// だけを連結し、`..` や区切りを含む細工エントリで dst の外へ書き出すのを防ぐ（zip-slip 対策）。
+/// `password` は暗号化エントリの復号に使う（`None` なら暗号化エントリの読取は失敗として数える）。
 pub fn run_extract(
     host: &dyn OperationHost,
     backend: &dyn ArchiveBackend,
@@ -17,6 +18,7 @@ pub fn run_extract(
     src_inner: &str,
     names: &[String],
     dst_dir: &Path,
+    password: Option<&[u8]>,
 ) -> OpSummary {
     run_operation(host, "展開", ResultStyle::Copy, || {
         let mut sum = OpSummary::default();
@@ -32,13 +34,32 @@ pub fn run_extract(
             };
             let inner = join_inner_seg(src_inner, name);
             let dst = dst_dir.join(comp);
-            if let Flow::Cancel = extract_item(host, backend, entries, &inner, &dst, &mut sum) {
+            if let Flow::Cancel = extract_item(host, backend, entries, &inner, &dst, password, &mut sum) {
                 sum.cancelled = true;
                 break;
             }
         }
         sum
     })
+}
+
+/// 取り出し対象（`src_inner` 直下の `names`。ディレクトリは `"{path}/"` 配下を含む）のうち、
+/// 暗号化された非ディレクトリのエントリを一覧順に 1 件返す（書庫内パス）。パスワードを先に
+/// 確保するか決めるのに使う。
+pub fn first_encrypted_target(
+    entries: &[ArchiveEntry],
+    src_inner: &str,
+    names: &[String],
+) -> Option<String> {
+    let targets: Vec<String> = names.iter().map(|n| join_inner_seg(src_inner, n)).collect();
+    entries
+        .iter()
+        .find(|e| {
+            e.is_encrypted
+                && !e.is_dir
+                && targets.iter().any(|t| e.path == *t || e.path.starts_with(&format!("{t}/")))
+        })
+        .map(|e| e.path.clone())
 }
 
 /// 書庫内の1エントリ（ファイル or ディレクトリ）を再帰的に取り出す。
@@ -48,6 +69,7 @@ fn extract_item(
     entries: &[ArchiveEntry],
     inner: &str,
     dst: &Path,
+    password: Option<&[u8]>,
     sum: &mut OpSummary,
 ) -> Flow {
     let name = inner.rsplit('/').next().unwrap_or(inner).to_string();
@@ -74,7 +96,7 @@ fn extract_item(
             };
             let child_inner = join_inner_seg(inner, &child.name);
             let child_dst = dst.join(comp);
-            if let Flow::Cancel = extract_item(host, backend, entries, &child_inner, &child_dst, sum) {
+            if let Flow::Cancel = extract_item(host, backend, entries, &child_inner, &child_dst, password, sum) {
                 return Flow::Cancel;
             }
         }
@@ -113,7 +135,7 @@ fn extract_item(
         // 書庫の読取はストリーム途中で中断できないので、ファイル単位でのみ進捗を出す
         // （バイト進捗は付けない）。読取→書込みの順で実行する。
         host.log(LogLevel::Normal, &messages::copy(&name));
-        match backend.read(inner) {
+        match backend.read_with_password(inner, password) {
             Ok(bytes) => {
                 if let Err(e) = write_extracted(&target, &bytes, entry_mtime(entries, inner)) {
                     host.log(LogLevel::Error, &messages::copy_failure(&name, &e.to_string()));

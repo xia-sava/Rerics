@@ -91,6 +91,28 @@ impl Server {
         zip_entries: &[(&str, &[u8])],
         config_toml: &str,
     ) -> Server {
+        Self::start_archive_built(real_files, config_toml, |zip| build_stored_zip(zip, zip_entries))
+    }
+
+    /// [`start_archive`] の暗号化版。`zip_entries` を AES-256（パスワード `password`）で暗号化した
+    /// zip を右ペインに開いて起動する。
+    fn start_archive_encrypted(
+        real_files: &[(&str, &[u8])],
+        zip_entries: &[(&str, &[u8])],
+        password: &str,
+        config_toml: &str,
+    ) -> Server {
+        Self::start_archive_built(real_files, config_toml, |zip| {
+            build_encrypted_zip(zip, zip_entries, password)
+        })
+    }
+
+    /// 書庫ペイン付き起動の共通部。`build_zip` が `arc.zip` の中身を作る。
+    fn start_archive_built(
+        real_files: &[(&str, &[u8])],
+        config_toml: &str,
+        build_zip: impl FnOnce(&Path),
+    ) -> Server {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let base = std::env::temp_dir().join(format!("rerics_it_{}_{}", std::process::id(), n));
         let data = base.join("data");
@@ -101,7 +123,7 @@ impl Server {
             std::fs::write(sbx.join(name), body).unwrap();
         }
         let zip = base.join("arc.zip");
-        build_stored_zip(&zip, zip_entries);
+        build_zip(&zip);
         std::fs::write(
             data.join("state.toml"),
             format!(
@@ -355,6 +377,19 @@ fn spawn_and_wait(data: &Path, allow_write: bool, allow_launch: bool) -> (Child,
     }
     assert!(up, "debug server did not come up");
     (child, port)
+}
+
+/// 全エントリを AES-256（パスワード `password`）で暗号化した zip を書く（テスト用 fixture）。
+fn build_encrypted_zip(path: &Path, entries: &[(&str, &[u8])], password: &str) {
+    let mut zw = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .with_aes_encryption(zip::AesMode::Aes256, password);
+    for (name, body) in entries {
+        zw.start_file(*name, opts).unwrap();
+        zw.write_all(body).unwrap();
+    }
+    zw.finish().unwrap();
 }
 
 /// 無圧縮(stored)・UTF-8 フラグ無しの zip を手組みする（テスト用 fixture・依存を増やさない）。
@@ -1065,6 +1100,47 @@ fn extract_create_directory_wraps_in_archive_named_dir() {
         !left.contains("\"name\":\"a.txt\""),
         "entries go inside arc/, not the top level: {left}"
     );
+}
+
+/// 暗号化 zip の取り出しはパスワードを尋ね、正しく入力すれば復号して書き出す。
+#[test]
+fn extract_from_encrypted_zip_asks_password_and_decrypts() {
+    let server = Server::start_archive_encrypted(&[], &[("secret.txt", b"classified")], "pw", "");
+    server.req("POST", "/command/focusRight", "").unwrap();
+    server.req("POST", "/command/cursorDown", "").unwrap(); // .. -> secret.txt
+    server.req("POST", "/command/extract", "").unwrap();
+    wait_modal(&server);
+    server.req("POST", "/modal/text", "pw").unwrap();
+    server.req("POST", "/modal/key/enter", "").unwrap();
+    let left = poll(&server, "/state/panes/left/items", |b| b.contains("\"name\":\"secret.txt\""));
+    assert!(left.contains("\"name\":\"secret.txt\""), "decrypted file should appear: {left}");
+    let out = server.base.join("sbx").join("secret.txt");
+    assert_eq!(std::fs::read(&out).unwrap(), b"classified");
+}
+
+/// 暗号化 zip の取り出しでパスワード入力をキャンセルすると、何も書き出さず、書庫名の
+/// フォルダも作らない。
+#[test]
+fn extract_from_encrypted_zip_cancel_writes_nothing() {
+    let server = Server::start_archive_encrypted(
+        &[],
+        &[("secret.txt", b"classified")],
+        "pw",
+        "[file_ops]\nextract_create_directory = true\n",
+    );
+    server.req("POST", "/command/focusRight", "").unwrap();
+    server.req("POST", "/command/cursorDown", "").unwrap();
+    server.req("POST", "/command/extract", "").unwrap();
+    wait_modal(&server);
+    server.req("POST", "/modal/command/cancel", "").unwrap();
+    // キャンセルは取り出しを始める前に打ち切られ、ログに残る。
+    poll(&server, "/state/log", |b| b.contains("パスワードが必要です"));
+    let sbx = server.base.join("sbx");
+    let names: Vec<_> = std::fs::read_dir(&sbx)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.is_empty(), "nothing should be created in the destination: {names:?}");
 }
 
 /// 書庫内エントリの改名（リビルド）と、衝突時のエラーを検証する。

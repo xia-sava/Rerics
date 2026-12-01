@@ -155,6 +155,7 @@ impl ArchiveBackend for ZipBackend {
             can_mkdir: true,
             can_remove: true,
             can_rename: true,
+            can_decrypt: true,
         }
     }
 
@@ -242,8 +243,18 @@ impl ArchiveBackend for ZipBackend {
     }
 }
 
+/// zip のエラーを `io::Error` へ。パスワードの不足・不一致は文言を揃えた `PermissionDenied`。
 fn zip_err(e: zip::result::ZipError) -> io::Error {
-    io::Error::other(e.to_string())
+    use zip::result::ZipError;
+    match e {
+        ZipError::InvalidPassword => {
+            io::Error::new(io::ErrorKind::PermissionDenied, crate::messages::password_mismatch())
+        }
+        ZipError::UnsupportedArchive(reason) if reason == ZipError::PASSWORD_REQUIRED => {
+            io::Error::new(io::ErrorKind::PermissionDenied, crate::messages::password_required())
+        }
+        e => io::Error::other(e.to_string()),
+    }
 }
 
 /// zip の DOS 日時（ローカル壁時計）を `SystemTime` へ。曖昧/範囲外は None。

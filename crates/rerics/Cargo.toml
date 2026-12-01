@@ -41,3 +41,5 @@ winresource = "0.1"
 
 [dev-dependencies]
 serde_json = "1"
+# テストで AES 暗号化 zip を書くために aes-crypto を足す（本体は復号を core 経由でのみ使う）。
+zip = { version = "9.0.5", default-features = false, features = ["deflate", "aes-crypto"] }
