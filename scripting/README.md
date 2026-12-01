@@ -41,6 +41,8 @@ rerics.registerCommand("up", () => {
 | `rerics.registerCommand(name, handler, options?)` | 名前付きコマンドを登録（handler は同期/async どちらでも・`options` で `label`/`genre`/`summary` を添えられる） |
 | `rerics.on(event, handler)` | 本体のイベントを購読（`changeDirectory` / `executeCommand`） |
 | `await rerics.copy()` / `await rerics.move()` / `await rerics.delete()` | 選択をコピー/移動/削除（ワーカー実行・完了を待てる・`cancel()` 可・`onProgress` で進捗） |
+| `await rerics.unpack(src, dst, options?)` | 書庫 `src` を `dst` 配下へ丸ごと展開し、展開したファイル数を返す（UI を出さない・`options.password` で暗号化 zip を復号・`onProgress` で進捗） |
+| `rerics.checkPassword(src, password?)` | 書庫 `src` を `password` で `unpack` したときパスワードの検査を通るか → `boolean`（展開はしない・省略で「パスワード無しで展開できるか」・zip 以外は常に true・書庫を開けない・読めないときは例外） |
 
 詳細な型は `rerics.d.ts` を参照。
 

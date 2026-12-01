@@ -17,8 +17,8 @@ pub const HOST_API_MEMBERS: &[&str] = &[
     "selectMask", "pathMask", "makeDirectory", "compress", "compare", "navigate", "confirm",
     "prompt", "select", "listDir", "activePane", "oppositePane", "command", "copy", "move",
     "delete", "renameFiles", "open", "folderDialog", "openDialog", "saveDialog", "modifiers",
-    "spawn", "execute", "run", "unpack", "parallel", "fs", "str", "env", "clipboard",
-    "registerCommand", "registerMenu", "on",
+    "spawn", "execute", "run", "unpack", "checkPassword", "parallel", "fs", "str", "env",
+    "clipboard", "registerCommand", "registerMenu", "on",
 ];
 
 /// `r`/`rerics` で組込側が優先される名前か（host API メンバー or 組込コマンド token）。

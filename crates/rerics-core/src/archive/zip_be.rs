@@ -212,8 +212,11 @@ impl ArchiveBackend for ZipBackend {
         self.extract_all_with_password(dest, None, each)
     }
 
+    /// 書庫を開き直す失敗は `PermissionDenied` を含めて `Other` に寄せる。この検査では
+    /// `PermissionDenied` がパスワードの不足・不一致だけを表すようにするため。
     fn check_password(&self, password: Option<&[u8]>) -> io::Result<()> {
-        check_zip_password(&mut self.archive()?, password)
+        let mut zip = self.archive().map_err(io::Error::other)?;
+        check_zip_password(&mut zip, password)
     }
 
     /// 各エントリを丸ごとメモリへ取らず、復号ストリームから直接ファイルへ流す。zip は

@@ -648,6 +648,26 @@ interface RericsApi {
   unpack(src: string, dst: string, options?: RericsUnpackOptions): Promise<number>;
 
   /**
+   * 書庫 `src` を `password` で `unpack` したとき、パスワードの検査を通るかを返す（展開はしない）。
+   * 通れば true、パスワードが足りない・合わないなら false。`password` を省く（`undefined` か
+   * `null`）と「パスワード無しで展開できるか」の判定になり、false は「パスワードが要る」を表す。
+   * パスワードに対応するのは zip のみで、ほかの形式は常に true。書庫を開けない・読めないときは
+   * 例外。true でも `unpack` が成功するとは限らない（エントリごとにパスワードが違う zip や、
+   * zip 以外の暗号化書庫）。
+   *
+   * ```ts
+   * const src = "C:\\dl\\pkg.zip";
+   * let password: string | undefined;
+   * if (!rerics.checkPassword(src)) {
+   *   password = rerics.prompt("パスワード", "", { password: true }) ?? undefined;
+   *   if (password === undefined || !rerics.checkPassword(src, password)) return;
+   * }
+   * await rerics.unpack(src, rerics.activePane().dir + "\\pkg", { password });
+   * ```
+   */
+  checkPassword(src: string, password?: string): boolean;
+
+  /**
    * 関数 `fn` を別スレッド＋別 V8 アイソレートで本当に並列に実行し、戻り値を `await` で受け取る。
    * CPU を使う重い処理（ハッシュ計算・大量の文字列処理など）を UI もメインのスクリプト実行も
    * 止めずに走らせられる。`Promise.all` で複数を同時に投げれば、CPU のコア数まで本当に並列に動く

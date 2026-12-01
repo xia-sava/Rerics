@@ -1117,6 +1117,31 @@ async fn op_run(
     .map_err(deno_error::JsErrorBox::generic)
 }
 
+/// スクリプトの書庫 op 共通の書庫オープン。失敗は `src` 入りの文面で返す。
+fn open_script_archive(src: &str) -> Result<Box<dyn rerics_core::ArchiveBackend>, String> {
+    rerics_core::open_archive(std::path::Path::new(src))
+        .map_err(|e| format!("書庫を開けません [{src}]: {e}"))
+}
+
+/// 書庫 `src` を `password` で展開したとき、パスワードの検査を通るか（展開はしない）。通れば
+/// true・パスワードの不足/不一致（`PermissionDenied`）なら false・それ以外の失敗は例外。
+/// `password` が `None` なら「パスワード無しで展開できるか」の判定になる。復号に対応しない形式は
+/// 常に true。GUI に触れないのでホストを介さない。
+#[op2]
+fn op_check_password(
+    #[string] src: &str,
+    #[string] password: Option<String>,
+) -> Result<bool, deno_error::JsErrorBox> {
+    let backend = open_script_archive(src).map_err(deno_error::JsErrorBox::generic)?;
+    match backend.check_password(password.as_deref().map(str::as_bytes)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(e) => Err(deno_error::JsErrorBox::generic(format!(
+            "パスワードの確認に失敗しました [{src}]: {e}"
+        ))),
+    }
+}
+
 /// 書庫 `src` の全エントリを `dst` 配下へ展開する操作を起動する同期 op。展開はワーカースレッドで
 /// 走らせ、エントリごとに進捗イベントを、完了時に展開件数付きの完了イベントを `JobReceivers` へ流す
 /// （`op_op_next` で 1 件ずつ取り出す＝copy/move/delete と同じストリーム）。返すトークンは
@@ -1135,8 +1160,7 @@ fn op_unpack_start(
     state.borrow::<JobReceivers>().borrow_mut().insert(token as u64, rx);
     std::thread::spawn(move || {
         let result = (|| {
-            let backend = rerics_core::open_archive(std::path::Path::new(&src))
-                .map_err(|e| format!("書庫を開けません [{src}]: {e}"))?;
+            let backend = open_script_archive(&src)?;
             rerics_core::extract_all_to_progress(
                 &*backend,
                 std::path::Path::new(&dst),
@@ -1392,6 +1416,7 @@ extension!(
         op_execute,
         op_run,
         op_unpack_start,
+        op_check_password,
         op_parallel,
         op_fs_read_text,
         op_fs_write_text,
@@ -1747,6 +1772,8 @@ const BOOTSTRAP: &str = r#"
       const token = ops.op_unpack_start(abs(src), abs(dst), password);
       return drainJob(token, onProgress);
     },
+    checkPassword: (src, password) =>
+      ops.op_check_password(abs(src), password != null ? String(password) : null),
     // 関数を別スレッド＋別アイソレートで本当に並列に実行する。fn は関数か関数ソース文字列で、
     // 捕捉した外側の変数は渡らず arg だけが渡る（別アイソレートのため・worker_threads と同じ制約）。
     // arg は JSON 化して渡し、戻り値も JSON 化されて返る（JSON 化できない値は失われる）。await で
@@ -4091,6 +4118,74 @@ mod tests {
         // 検査に落ちたときは展開先のディレクトリ自体も作らない。
         assert!(!dir.join("out").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_password_is_true_for_plain_zip() {
+        let dir = std::env::temp_dir().join(format!("rerics-checkpw-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("arc.zip");
+        write_stored_zip(&zip, &[("a.txt", b"AAA")]);
+        let zip_p = zip.display().to_string().replace('\\', "/");
+
+        let host = Rc::new(MockHost::default());
+        let mut eng = Engine::new(host.clone());
+        let code = format!(
+            r#"rerics.log("none=" + rerics.checkPassword("{zip_p}"));
+               rerics.log("null=" + rerics.checkPassword("{zip_p}", null));
+               rerics.log("any=" + rerics.checkPassword("{zip_p}", "whatever"));"#
+        );
+        eng.run_to_completion("test:check-password-plain", code).unwrap();
+        assert_eq!(
+            *host.logs.borrow(),
+            vec!["none=true".to_string(), "null=true".to_string(), "any=true".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_password_distinguishes_missing_wrong_and_correct_password() {
+        let dir = std::env::temp_dir().join(format!("rerics-checkpw-enc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("arc.zip");
+        write_encrypted_zip(&zip);
+        let zip_p = zip.display().to_string().replace('\\', "/");
+
+        let host = Rc::new(MockHost::default());
+        let mut eng = Engine::new(host.clone());
+        let code = format!(
+            r#"rerics.log("none=" + rerics.checkPassword("{zip_p}"));
+               rerics.log("null=" + rerics.checkPassword("{zip_p}", null));
+               rerics.log("wrong=" + rerics.checkPassword("{zip_p}", "bad"));
+               rerics.log("right=" + rerics.checkPassword("{zip_p}", "pw"));"#
+        );
+        eng.run_to_completion("test:check-password-encrypted", code).unwrap();
+        assert_eq!(
+            *host.logs.borrow(),
+            vec![
+                "none=false".to_string(),
+                "null=false".to_string(),
+                "wrong=false".to_string(),
+                "right=true".to_string(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_password_missing_archive_throws() {
+        let host = Rc::new(MockHost::default());
+        let mut eng = Engine::new(host.clone());
+        eng.run_to_completion(
+            "test:check-password-throw",
+            r#"try { rerics.checkPassword("C:\\no\\such-xyz.zip"); rerics.log("no-throw"); }
+               catch (e) { rerics.log("caught=" + String(e).includes("書庫を開けません")); }"#
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(*host.logs.borrow(), vec!["caught=true".to_string()]);
     }
 
     #[test]
