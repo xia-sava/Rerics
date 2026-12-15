@@ -30,7 +30,7 @@ pub fn compress_box(
     let combo = gui::ComboBox::new(
         &wnd,
         gui::ComboBoxOpts {
-            control_style: co::CBS::DROPDOWN,
+            control_style: co::CBS::DROPDOWN | co::CBS::AUTOHSCROLL,
             position: gui::dpi(16, 38),
             width: gui::dpi_x(348),
             items: history,

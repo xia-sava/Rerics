@@ -1531,7 +1531,7 @@ impl MainWindow {
         });
         // テンプレートは編集可能コンボ（プリセット選択＋自由入力）。先頭プリセットを初期選択。
         let template = gui::ComboBox::new(&wnd, gui::ComboBoxOpts {
-            control_style: co::CBS::DROPDOWN,
+            control_style: co::CBS::DROPDOWN | co::CBS::AUTOHSCROLL,
             position: gui::dpi(96, 12),
             width: gui::dpi_x(336),
             items: PRESETS,

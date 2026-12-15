@@ -69,7 +69,7 @@ pub fn input_box_full(
         let combo = gui::ComboBox::new(
             &wnd,
             gui::ComboBoxOpts {
-                control_style: co::CBS::DROPDOWN,
+                control_style: co::CBS::DROPDOWN | co::CBS::AUTOHSCROLL,
                 position: gui::dpi(16, 38),
                 width: gui::dpi_x(328),
                 items,
