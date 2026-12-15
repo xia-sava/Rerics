@@ -5647,6 +5647,23 @@ fn script_prompt_opens_modal_and_returns_text() {
     assert!(log.contains("name=hello"), "prompt should return typed text: {log}");
 }
 
+/// debug-server：`/modal/key/<英数字>` は 1 回の送出で入力欄へ 1 文字だけ入れる。
+#[test]
+fn modal_key_types_one_char_per_key() {
+    let server = Server::start_with_scripts(&["a.txt"], &[]);
+    server
+        .req("POST", "/script/eval", r#"rerics.log("name=" + rerics.prompt("name?", "def"));"#)
+        .expect("eval");
+    wait_modal(&server);
+    server.req("POST", "/modal/text", "").expect("clear");
+    for key in ["a", "b", "1"] {
+        server.req("POST", &format!("/modal/key/{key}"), "").expect("key");
+    }
+    server.req("POST", "/modal/key/enter", "").expect("enter");
+    let log = poll(&server, "/state/log", |b| b.contains("name="));
+    assert!(log.contains("name=ab1\""), "each key should type exactly one char: {log}");
+}
+
 /// scripting：`rerics.select` が一覧モーダルを出し、選んだ行の index が返る。
 #[test]
 fn script_select_opens_list_and_returns_index() {

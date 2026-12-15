@@ -962,14 +962,14 @@ impl MainWindow {
                 let _ = target.PostMessage(w::msg::Wm {
                     msg_id: co::WM::KEYDOWN,
                     wparam: vk as usize,
-                    lparam: 0,
+                    lparam: key_message_lparam(vk, false),
                 });
             }
             if send_up {
                 let _ = target.PostMessage(w::msg::Wm {
                     msg_id: co::WM::from_raw(0x0101), // WM_KEYUP
                     wparam: vk as usize,
-                    lparam: 0,
+                    lparam: key_message_lparam(vk, true),
                 });
             }
         }
@@ -2011,4 +2011,26 @@ fn parse_item_body(body: &str) -> (String, String, bool) {
     let command = v.get("command").and_then(|x| x.as_str()).unwrap_or_default().to_string();
     let separator = v.get("separator").and_then(|x| x.as_bool()).unwrap_or(false);
     (label, command, separator)
+}
+
+/// 合成する `WM_KEYDOWN`/`WM_KEYUP` の lParam を、実キー入力と同じ並びで組む（繰り返し回数 1・
+/// スキャンコード・拡張キーの印、離すときは直前状態と遷移の bit）。`TranslateMessage` は
+/// lParam の遷移 bit で押下と解放を見分けるので、解放の bit が無いと `WM_KEYUP` からも文字が作られる。
+#[cfg(feature = "debug-server")]
+fn key_message_lparam(vk: u16, up: bool) -> isize {
+    const REPEAT_ONCE: u32 = 1;
+    const EXTENDED: u32 = 1 << 24;
+    const PREVIOUS_DOWN: u32 = 1 << 30;
+    const TRANSITION_UP: u32 = 1 << 31;
+    // End・Home・矢印（VK_END〜VK_DOWN）はテンキーと区別される拡張キー。
+    let extended = matches!(vk, 0x23..=0x28);
+    let scan = w::MapVirtualKey(vk as u32, co::MAPVK::VK_TO_VSC) & 0xFF;
+    let mut lparam = REPEAT_ONCE | (scan << 16);
+    if extended {
+        lparam |= EXTENDED;
+    }
+    if up {
+        lparam |= PREVIOUS_DOWN | TRANSITION_UP;
+    }
+    lparam as isize
 }
