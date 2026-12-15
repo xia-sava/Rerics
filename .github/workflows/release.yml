@@ -17,7 +17,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # バージョンはタグ名から v を除いたもの。Cargo.toml の [workspace.package] の version と
       # 食い違えば止める（アプリが見せる版と配布物の版が合わなくなるため）。タグ以外からの
@@ -102,7 +102,7 @@ jobs:
       # タグ以外からの手動実行は配布せず、zip を成果物として短期間だけ残す。
       - name: Upload artifact
         if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rerics-${{ steps.version.outputs.name }}-windows
           path: rerics-${{ steps.version.outputs.name }}-windows.zip
@@ -111,7 +111,7 @@ jobs:
       # バージョンごとのリリース。後からどのバージョンで何を配ったかを辿れる。
       - name: Publish versioned release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.version.outputs.name }}
@@ -126,7 +126,7 @@ jobs:
       # 動かさずに中身だけ差し替える。
       - name: Update latest release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: latest
           name: "Latest build"
